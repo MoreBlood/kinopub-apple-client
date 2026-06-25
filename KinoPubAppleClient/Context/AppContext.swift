@@ -87,6 +87,7 @@ struct AppContext: AppContextProtocol {
                 CURLLoggingPlugin(),
                 ResponseLoggingPlugin(),
                 AccessTokenPlugin(accessTokenService: accessTokenService)
-              ])
+              ],
+              cache: ResponseCache())
   }
 }
