@@ -17,11 +17,13 @@ public struct ContentItemView: View {
     self.mediaItem = mediaItem
   }
 
+  private var isPlaceholder: Bool { mediaItem.skeleton ?? false }
+
   public var body: some View {
     VStack(alignment: .center) {
       ZStack {
         image
-        if !(mediaItem.skeleton ?? false) {
+        if !isPlaceholder {
           ratingsBlock
         }
       }
@@ -31,48 +33,50 @@ public struct ContentItemView: View {
       }.padding(.horizontal, 8)
     }
     .background(Color.clear)
+    // Unified placeholder: native redaction (matches PosterCard.placeholder), no shimmer.
+    .redacted(reason: isPlaceholder ? .placeholder : [])
+    .opacity(isPlaceholder ? 0.45 : 1)
   }
 
   var image: some View {
-    AsyncImage(url: URL(string: mediaItem.posters.medium)) { image in
-      image.resizable()
-        .renderingMode(.original)
-        .posterStyle(size: .medium, orientation: .vertical)
-    } placeholder: {
-      Color.KinoPub.skeleton
-        .frame(width: PosterStyle.Size.medium.width,
-               height: PosterStyle.Size.medium.height)
-    }
-    .cornerRadius(8)
-    .skeleton(enabled: mediaItem.skeleton ?? false,
-              size: CGSize(width: PosterStyle.Size.medium.width,
-                           height: PosterStyle.Size.medium.height))
+    // Fill the grid column width with a 2:3 poster so columns stay even (Apple TV style).
+    Color.KinoPub.skeleton
+      .aspectRatio(2.0 / 3.0, contentMode: .fit)
+      .frame(maxWidth: .infinity)
+      .overlay {
+        CachedAsyncImage(url: URL(string: mediaItem.posters.medium)) { image in
+          image
+            .resizable()
+            .renderingMode(.original)
+            .aspectRatio(contentMode: .fill)
+        } placeholder: {
+          Color.KinoPub.skeleton
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
   }
-  
+
   var ratingsBlock: some View {
     VStack {
       Spacer()
       ContentItemRatingView(imdbScore: mediaItem.imdbRating,
                             kinopoiskScore: mediaItem.kinopoiskRating)
-      .skeleton(enabled: mediaItem.skeleton ?? false)
       .padding(.bottom, 8)
     }
   }
 
   var title: some View {
-    Text(mediaItem.localizedTitle)
+    Text(isPlaceholder ? "Placeholder" : mediaItem.localizedTitle)
       .lineLimit(1)
       .font(.system(size: 16.0, weight: .medium))
       .foregroundStyle(Color.KinoPub.text)
-      .skeleton(enabled: mediaItem.skeleton ?? false)
   }
 
   var subtitle: some View {
-    Text(mediaItem.originalTitle)
+    Text(isPlaceholder ? "Placeholder" : mediaItem.originalTitle)
       .lineLimit(1)
       .font(.system(size: 14.0, weight: .medium))
       .foregroundStyle(Color.KinoPub.subtitle)
-      .skeleton(enabled: mediaItem.skeleton ?? false)
   }
 
 }
