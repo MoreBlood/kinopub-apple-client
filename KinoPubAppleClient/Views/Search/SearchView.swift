@@ -16,8 +16,6 @@ struct SearchView: View {
   @Environment(\.appContext) var appContext
   @StateObject private var model: SearchModel
 
-  private let browseColumns = [GridItem(.adaptive(minimum: 220), spacing: 16)]
-  private let resultsColumns = [GridItem(.adaptive(minimum: 130), spacing: 16)]
 
   init(model: @autoclosure @escaping () -> SearchModel) {
     _model = StateObject(wrappedValue: model())
@@ -25,24 +23,22 @@ struct SearchView: View {
 
   var body: some View {
     NavigationStack(path: $navigationState.searchRoutes) {
-      ScrollView {
-        if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
-          discoveryContent
-        } else if model.allResults.isEmpty && !model.searching {
-          EmptyStateView(systemImage: "magnifyingglass",
-                         title: "Nothing found".localized,
-                         message: "Try a different title, actor or director.".localized)
-            .padding(.top, 80)
-        } else {
-          resultsContent
+      WidthReader { width in
+        ScrollView {
+          if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
+            discoveryContent
+          } else if model.allResults.isEmpty && !model.searching {
+            EmptyStateView(systemImage: "magnifyingglass",
+                           title: "Nothing found".localized,
+                           message: "Try a different title, actor or director.".localized)
+              .padding(.top, 80)
+          } else {
+            resultsContent(width: width)
+          }
         }
       }
       .searchable(text: $model.query, placement: .automatic, prompt: "Shows & Movies")
-      .navigationTitle("Search")
-      .background(Color.KinoPub.background)
-      .task {
-        await model.loadGenres()
-      }
+      .kinoScreen("Search".localized)
       .routeDestinations()
       .handleError(state: $errorHandler.state)
     }
@@ -50,14 +46,19 @@ struct SearchView: View {
 
   // MARK: - Discovery (empty query)
 
+  @ViewBuilder
   var discoveryContent: some View {
-    VStack(alignment: .leading, spacing: 24) {
-      if !model.recentItems.isEmpty {
+    if !model.recentItems.isEmpty {
+      VStack(alignment: .leading, spacing: 24) {
         recentSection
       }
-      browseSection
+      .padding(16)
+    } else {
+      EmptyStateView(systemImage: "magnifyingglass",
+                     title: "Search".localized,
+                     message: "Find movies, shows, actors and directors.".localized)
+        .padding(.top, 80)
     }
-    .padding(16)
   }
 
   var recentSection: some View {
@@ -114,52 +115,19 @@ struct SearchView: View {
     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
   }
 
-  var browseSection: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Browse")
-        .font(Font.KinoPub.subheader)
-        .foregroundStyle(Color.KinoPub.text)
-
-      LazyVGrid(columns: browseColumns, spacing: 16) {
-        if model.genres.isEmpty {
-          ForEach(MediaType.allCases) { type in
-            NavigationLink(value: Route.genre(0, type.title)) {
-              BrowseCategoryCard(title: type.title)
-            }
-#if os(macOS)
-            .buttonStyle(.plain)
-#endif
-          }
-        } else {
-          ForEach(model.genres, id: \.id) { genre in
-            NavigationLink(value: Route.genre(genre.id, genre.title)) {
-              BrowseCategoryCard(title: genre.title, imageURL: model.genrePosters[genre.id])
-            }
-#if os(macOS)
-            .buttonStyle(.plain)
-#endif
-          }
-        }
-      }
-    }
-  }
-
   // MARK: - Results (non-empty query)
 
-  var resultsContent: some View {
+  func resultsContent(width: CGFloat) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       scopeTabBar
-      if let people = matchedPeopleForScope, !people.isEmpty {
-        peopleStrip(people)
-        Divider().background(Color.white.opacity(0.08))
-      }
-      LazyVGrid(columns: resultsColumns, spacing: 16) {
+      LazyVGrid(columns: PosterGridLayout.columns(width: width), spacing: 16) {
         ForEach(model.results(for: model.scope), id: \.id) { item in
           if item.skeleton ?? false {
-            PosterCard.placeholder()
+            PosterCard.placeholder(width: nil)
           } else {
             NavigationLink(value: Route.details(item)) {
-              PosterCard(imageURL: item.posters.medium, title: item.localizedTitle)
+              PosterCard(imageURL: item.posters.medium, title: item.localizedTitle, width: nil)
+                .overlay(alignment: .topTrailing) { MediaCardStatusBadge(item: item) }
             }
 #if os(macOS)
             .buttonStyle(.plain)
@@ -192,71 +160,16 @@ struct SearchView: View {
     return Button {
       model.scope = scope
     } label: {
-      HStack(spacing: 6) {
-        Text(scope.title.localized)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(isSelected ? Color.white : Color.KinoPub.text)
-        Text("\(model.count(for: scope))")
-          .font(.system(size: 11, weight: .bold))
-          .monospacedDigit()
-          .padding(.horizontal, 6)
-          .padding(.vertical, 1)
-          .background(Capsule().fill(isSelected ? Color.white.opacity(0.25) : Color.KinoPub.accent.opacity(0.22)))
-          .foregroundStyle(isSelected ? Color.white : Color.KinoPub.accent)
-      }
+      // Count badges removed: the per-scope counts didn't render reliably, so the tab just shows
+      // its label (matching the simpler kino.pub behaviour).
+      Text(scope.title.localized)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(isSelected ? Color.white : Color.KinoPub.text)
       .padding(.horizontal, 12)
       .padding(.vertical, 6)
       .background(Capsule().fill(isSelected ? Color.KinoPub.accent : Color.white.opacity(0.1)))
     }
     .buttonStyle(.plain)
-  }
-
-  // MARK: - Matched people (circles above the Actors / Directors results)
-
-  /// The people matched for the current tab, or nil for tabs that don't show a people strip.
-  private var matchedPeopleForScope: [TMDBPerson]? {
-    switch model.scope {
-    case .cast: return model.matchedActors
-    case .director: return model.matchedDirectors
-    case .all, .title: return nil
-    }
-  }
-
-  private func peopleStrip(_ people: [TMDBPerson]) -> some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(alignment: .top, spacing: 14) {
-        ForEach(people) { person in
-          NavigationLink(value: Route.personSearch(person.name,
-                                                   model.scope.field ?? "cast",
-                                                   person.name)) {
-            VStack(spacing: 6) {
-              personAvatar(person.imageURL)
-              Text(person.name)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.KinoPub.text)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .frame(width: 72)
-            }
-          }
-          .buttonStyle(.plain)
-        }
-      }
-      .padding(.vertical, 2)
-    }
-  }
-
-  private func personAvatar(_ url: URL?) -> some View {
-    CachedAsyncImage(url: url) { image in
-      image.resizable().scaledToFill()
-    } placeholder: {
-      ZStack {
-        Color.KinoPub.skeleton
-        Image(systemName: "person.fill").foregroundStyle(Color.KinoPub.subtitle)
-      }
-    }
-    .frame(width: 64, height: 64)
-    .clipShape(Circle())
   }
 
 }

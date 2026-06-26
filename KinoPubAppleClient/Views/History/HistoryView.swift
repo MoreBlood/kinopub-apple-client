@@ -23,19 +23,14 @@ struct HistoryView: View {
 
   var body: some View {
     NavigationStack(path: $navigationState.historyRoutes) {
-      VStack(spacing: 0) {
-        if !catalog.isLoadingSkeleton && !catalog.availableTypes.isEmpty {
-          filterTabs
-        }
-        historyList
-      }
-      .navigationTitle("History")
-      .background(Color.KinoPub.background)
+      historyList
+      .kinoScreen("History".localized)
       .task {
         await catalog.fetchItems()
       }
       .routeDestinations()
       .handleError(state: $errorHandler.state)
+      .toast(message: $catalog.toastMessage)
     }
   }
 
@@ -74,11 +69,16 @@ struct HistoryView: View {
       await catalog.refresh()
     }, navigationLinkProvider: { item in
       RouteLinkProvider().link(for: item)
-    })
+    }, statusOverlay: { AnyView(MediaCardStatusBadge(item: $0)) })
   }
 
   func groupedList(width: CGFloat) -> some View {
     ScrollView {
+      // Chips scroll with the content so the large title collapses.
+      if !catalog.availableTypes.isEmpty {
+        filterTabs
+          .padding(.bottom, 4)
+      }
       LazyVStack(spacing: 24, pinnedViews: [.sectionHeaders]) {
         ForEach(catalog.groupedSections) { section in
           Section {
@@ -91,6 +91,13 @@ struct HistoryView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                  Button(role: .destructive) {
+                    catalog.removeFromHistory(historyItem)
+                  } label: {
+                    Label("Remove from history".localized, systemImage: "trash")
+                  }
+                }
               }
             }
             .padding(.horizontal, 20)
@@ -109,13 +116,15 @@ struct HistoryView: View {
   func sectionHeader(_ title: String) -> some View {
     HStack {
       Text(title)
-        .font(.system(size: 17, weight: .semibold))
+        .font(.system(size: 15, weight: .semibold))
         .foregroundStyle(Color.KinoPub.text)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .glassCapsule()
       Spacer()
     }
     .padding(.horizontal, 20)
-    .padding(.vertical, 8)
-    .background(Color.KinoPub.background)
+    .padding(.vertical, 6)
   }
 
   var emptyState: some View {
@@ -123,8 +132,7 @@ struct HistoryView: View {
   }
 
   func gridLayout(width: CGFloat) -> [GridItem] {
-    let cellSize: CGFloat = width <= 390 ? 150 : 172
-    return [GridItem(.adaptive(minimum: cellSize), spacing: 16, alignment: .top)]
+    PosterGridLayout.columns(width: width, horizontalPadding: 20)
   }
 }
 

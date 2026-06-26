@@ -15,82 +15,95 @@ struct CollectionsView: View {
   @EnvironmentObject var errorHandler: ErrorHandler
   @Environment(\.appContext) var appContext
   @StateObject private var model: CollectionsModel
-
-  private let gridColumns = [GridItem(.adaptive(minimum: 200), spacing: 16, alignment: .top)]
+  @Environment(\.sectionEmbedded) private var sectionEmbedded
 
   init(model: @autoclosure @escaping () -> CollectionsModel) {
     _model = StateObject(wrappedValue: model())
   }
 
   var body: some View {
-    NavigationStack(path: $navigationState.collectionsRoutes) {
-      content
-        .navigationTitle("Collections")
-        .background(Color.KinoPub.background)
-        .task { await model.fetchCollections() }
-        .refreshable { await model.refresh() }
-        .routeDestinations()
-        .handleError(state: $errorHandler.state)
+    if sectionEmbedded {
+      sectionContent
+    } else {
+      NavigationStack(path: $navigationState.collectionsRoutes) {
+        sectionContent.routeDestinations()
+      }
     }
+  }
+
+  private var sectionContent: some View {
+    content
+      .kinoScreen("Collections".localized)
+      .toolbar {
+        ToolbarItem(placement: .primaryAction) { sortMenu }
+      }
+      .task { await model.fetchCollections() }
+      .refreshable { await model.refresh() }
+      .handleError(state: $errorHandler.state)
   }
 
   @ViewBuilder
   private var content: some View {
-    VStack(spacing: 0) {
-      sortTabs
-      if model.isLoading {
-        loading
-      } else if model.collections.isEmpty {
-        emptyState
-      } else {
-        grid
-      }
-    }
-  }
-
-  // MARK: - Sort tabs
-
-  private var sortTabs: some View {
-    FilterChipBar(items: CollectionsSort.allCases.map { FilterChipItem(id: $0.apiValue, title: $0.title) },
-                  selection: Binding(
-                    get: { model.selectedSort.apiValue },
-                    set: { value in
-                      if let sort = CollectionsSort.allCases.first(where: { $0.apiValue == value }) {
-                        model.selectedSort = sort
-                      }
-                    }
-                  ))
-  }
-
-  private var grid: some View {
-    ScrollView {
-      LazyVGrid(columns: gridColumns, spacing: 16) {
-        ForEach(model.collections) { collection in
-          NavigationLink(value: Route.collection(collection)) {
-            CollectionCard(collection: collection)
-              .onAppear {
-                model.loadMoreContent(after: collection)
-              }
-          }
-#if os(macOS)
-          .buttonStyle(.plain)
-#endif
+    WidthReader { width in
+      ScrollView {
+        if model.isLoading {
+          placeholderGrid(width: width)
+        } else if model.collections.isEmpty {
+          emptyState.frame(minHeight: 320)
+        } else {
+          grid(width: width)
         }
       }
-      .padding(16)
     }
+  }
+
+  // MARK: - Sort
+
+  // Icon-only toolbar menu, matching the sort control used elsewhere (bookmarks, collection detail).
+  private var sortMenu: some View {
+    Menu {
+      Picker("Sort".localized, selection: $model.selectedSort) {
+        ForEach(CollectionsSort.allCases) { sort in
+          Text(sort.title).tag(sort)
+        }
+      }
+    } label: {
+      Image(systemName: "arrow.up.arrow.down")
+    }
+  }
+
+  private func grid(width: CGFloat) -> some View {
+    LazyVGrid(columns: PosterGridLayout.columns(width: width), spacing: 16) {
+      ForEach(model.collections) { collection in
+        NavigationLink(value: Route.collection(collection)) {
+          CollectionCard(collection: collection)
+            .onAppear {
+              model.loadMoreContent(after: collection)
+            }
+        }
+#if os(macOS)
+        .buttonStyle(.plain)
+#endif
+      }
+    }
+    .padding(16)
+  }
+
+  /// Responsive skeleton grid shown while collections load (matches the real grid's columns).
+  private func placeholderGrid(width: CGFloat) -> some View {
+    LazyVGrid(columns: PosterGridLayout.columns(width: width), spacing: 16) {
+      ForEach(0..<9, id: \.self) { _ in
+        Color.KinoPub.skeleton
+          .aspectRatio(3.0 / 4.0, contentMode: .fit)
+          .frame(maxWidth: .infinity)
+          .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .opacity(0.5)
+      }
+    }
+    .padding(16)
   }
 
   // MARK: - States
-
-  private var loading: some View {
-    VStack {
-      Spacer()
-      ProgressView().tint(Color.KinoPub.accent)
-      Spacer()
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
 
   private var emptyState: some View {
     EmptyStateView(systemImage: "rectangle.stack", title: "No collections yet".localized)
@@ -120,8 +133,9 @@ struct CollectionCard: View {
         }
       }
       .overlay(alignment: .bottom) {
-        LinearGradient(colors: [.clear, .black.opacity(0.15), .black.opacity(0.85)],
-                       startPoint: .center, endPoint: .bottom)
+        // Stronger scrim so the title stays legible over busy poster art.
+        LinearGradient(colors: [.clear, .black.opacity(0.5), .black.opacity(0.97)],
+                       startPoint: .top, endPoint: .bottom)
       }
       .overlay(alignment: .bottomLeading) {
         Text(collection.title)

@@ -10,6 +10,12 @@ import KinoPubBackend
 import OSLog
 import KinoPubLogging
 import KinoPubKit
+import KinoPubUI
+
+/// The current user's like/dislike choice for a title (this session only).
+public enum UserVote: Equatable {
+  case none, up, down
+}
 
 @MainActor
 class MediaItemModel: ObservableObject {
@@ -23,29 +29,82 @@ class MediaItemModel: ObservableObject {
 
   @Published public var mediaItem: MediaItem = MediaItem.mock()
   @Published public var itemLoaded: Bool = false
-  @Published public var bookmarkFolders: [Bookmark] = []
-  /// Transient confirmation message shown as a toast (e.g. after toggling a bookmark).
-  @Published public var toastMessage: String?
+  /// The user's like/dislike for this title this session. kino.pub voting is ONE-TIME (you can't
+  /// change a cast vote), and there's no API to read a prior vote, so this starts `.none` each session.
+  @Published public var myVote: UserVote = .none
+  /// Like / dislike counts shown next to the ratings — seeded from the item, refreshed after a vote.
+  @Published public var likeCount: Int = 0
+  @Published public var dislikeCount: Int = 0
+  /// Transient typed message shown as a toast (e.g. after toggling a bookmark).
+  @Published public var toastMessage: ToastMessage?
   @Published public var relatedItems: [MediaItem] = []
-  /// Resolved cast/crew portrait URLs (by name) from TMDB.
-  @Published public var personImages: [String: URL] = [:]
-  /// Optimistic watched overrides so the UI flips instantly on toggle (keyed by episode id;
-  /// cleared once a fresh fetch makes the server authoritative again).
-  @Published public var watchedOverrides: [Int: Bool] = [:]
-  /// Optimistic watched override for a movie (whole item).
-  @Published public var movieWatchedOverride: Bool?
-
-  /// Effective watched state for an episode (override first, then server data).
+  /// "More from this director" / "More with this actor" shelves (via /v1/items?director=/cast=).
+  @Published public var moreFromDirector: [MediaItem] = []
+  @Published public var moreWithActor: [MediaItem] = []
+  /// Kinopoisk-sourced extras (facts / reviews / full crew / stills) via the kpapp.link kpapi proxy.
+  /// Best-effort: empty when the title has no Kinopoisk id or a request fails.
+  @Published public var facts: [KpFact] = []
+  @Published public var reviews: KpReviewsPage = .empty
+  @Published public var staff: [KpStaffMember] = []
+  @Published public var images: [KpImage] = []
+  private let extrasService = KinopoiskExtrasService()
+  public var primaryDirector: String? { directorNames.first }
+  public var primaryActor: String? { castNames.first }
+  /// Effective watched state for an episode (client optimistic override first, then server data).
   public func isEpisodeWatched(_ episode: Episode) -> Bool {
-    watchedOverrides[episode.id] ?? (episode.watched > 0)
+    AppContext.shared.libraryState.episodeWatched(episodeId: episode.id, serverWatched: episode.watched > 0)
   }
 
-  /// Effective watched state for a movie (override first, then server data).
+  /// Effective watched state for a movie (client optimistic override first, then server data).
   public var isMovieWatched: Bool {
-    movieWatchedOverride ?? ((mediaItem.videos?.first?.watched ?? 0) > 0)
+    AppContext.shared.libraryState.movieWatched(itemId: mediaItemId,
+                                                serverWatched: (mediaItem.videos?.first?.watched ?? 0) > 0)
   }
 
-  private let tmdbService: TMDBService = AppContext.shared.tmdbService
+  private let localProgressStore: LocalWatchProgressStore = AppContext.shared.localProgressStore
+  /// Bumped when the screen reappears (e.g. back from the player) so the local-progress overlay
+  /// re-reads the store immediately, before the authoritative server refetch returns.
+  @Published private var localProgressTick: Int = 0
+
+  // MARK: - Local watch progress overlay (instant resume feedback, "Netflix-style")
+
+  /// The locally recorded resume point for THIS item, if any. The store keeps one entry per item
+  /// (the most-recently-watched video/episode), keyed by `(season, episode)`.
+  private var localEntry: LocalWatchEntry? {
+    localProgressStore.allEntries().first { $0.id == mediaItemId }
+  }
+
+  /// Locally recorded resume position (seconds) for a specific video/episode of this item, or 0.
+  /// Movie matches by id (season nil); an episode requires an exact `(season, episode)` match.
+  public func localResumeSeconds(season: Int?, episode: Int?) -> Int {
+    guard let entry = localProgressStore.entry(forId: mediaItemId, season: season, episode: episode) else { return 0 }
+    return Int(entry.position)
+  }
+
+  /// Local progress fraction [0,1] for a specific video/episode, or nil if nothing recorded.
+  public func localProgressFraction(season: Int?, episode: Int?) -> Double? {
+    guard let entry = localProgressStore.entry(forId: mediaItemId, season: season, episode: episode),
+          entry.duration > 0 else { return nil }
+    return min(max(entry.position / entry.duration, 0), 1)
+  }
+
+  /// For a series with no server-side continue point yet, the (season, episode) to resume based on
+  /// the local store — so the play button reads "Continue" instantly after watching, pre-refetch.
+  public func localSeriesContinue() -> (season: Season, episode: Episode)? {
+    guard mediaItem.isSeries, let entry = localEntry,
+          let season = mediaItem.seasons?.first(where: { $0.number == entry.season }),
+          let episode = season.episodes.first(where: { $0.number == entry.episode }) else { return nil }
+    return (season, episode)
+  }
+
+  /// Call when the detail screen reappears (returning from the player). Re-reads local progress for
+  /// instant feedback and refetches authoritative server progress. No-op before the first load,
+  /// which is handled by `fetchData()` in the view's `.task`.
+  func refreshOnReappear() {
+    guard itemLoaded else { return }
+    localProgressTick &+= 1
+    fetchData()
+  }
 
   /// Actor names parsed from the comma-separated `cast` field (trimmed, non-empty).
   public var castNames: [String] {
@@ -63,26 +122,6 @@ class MediaItemModel: ObservableObject {
       .filter { !$0.isEmpty }
   }
 
-  /// Resolve TMDB portraits for the visible cast & crew (best-effort, cached). Directors are looked
-  /// up with the directing role so a same-named actor isn't picked instead.
-  func loadCastPhotos() async {
-    var requests: [(name: String, role: TMDBPersonRole)] = []
-    var seen = Set<String>()
-    for name in castNames.prefix(12) where seen.insert(name).inserted {
-      requests.append((name, .acting))
-    }
-    for name in directorNames where seen.insert(name).inserted {
-      requests.append((name, .directing))
-    }
-    await withTaskGroup(of: (String, URL?).self) { group in
-      for request in requests where personImages[request.name] == nil {
-        group.addTask { [tmdbService] in (request.name, await tmdbService.personImageURL(for: request.name, role: request.role)) }
-      }
-      for await (name, url) in group {
-        if let url { personImages[name] = url }
-      }
-    }
-  }
 
   /// The content type to use for facet filters opened from this item, so a
   /// serial's genre opens serials and a movie's opens movies.
@@ -153,10 +192,21 @@ class MediaItemModel: ObservableObject {
         let mediaId = mediaItem.id
         mediaItem.seasons = mediaItem.seasons?.map({ $0.mediaId = mediaId; return $0 })
         itemLoaded = true
-        // Fresh server data is now authoritative; drop optimistic watched overrides.
-        watchedOverrides = [:]
-        movieWatchedOverride = nil
+        seedVoteCounts()
+        // Reconcile optimistic watched overrides against fresh server data: drop the ones the
+        // server now confirms (keeps any still-in-flight toggle), so the server can drive again.
+        AppContext.shared.libraryState.reconcileWatched(
+          movieItemId: mediaId,
+          serverMovieWatched: mediaItem.isSeries ? nil : (mediaItem.videos?.first?.watched ?? 0) > 0,
+          episodes: mediaItem.orderedEpisodes.map { (id: $0.episode.id, watched: $0.episode.watched > 0) })
+        // Seed the client library state once (bookmark folders + watchlist) so the UI reflects
+        // membership instantly; optimistic toggles thereafter aren't clobbered by refetches.
+        AppContext.shared.libraryState.seedIfAbsent(itemId: mediaId,
+                                                    folderIds: mediaItem.bookmarks?.map { $0.id } ?? [],
+                                                    inWatchlist: mediaItem.inWatchlist == true)
         fetchRelated()
+        fetchPeopleShelves()
+        fetchExtras()
       } catch {
         errorHandler.setError(error)
       }
@@ -189,20 +239,56 @@ class MediaItemModel: ObservableObject {
       }
     }
   }
-  
+
+  /// "More from director" / "More with actor" shelves, mirroring the web detail page. Best-effort:
+  /// a failure just leaves the shelf empty (no error banner).
+  func fetchPeopleShelves() {
+    let contentType = MediaType(rawValue: mediaItem.type) ?? .movie
+    if let director = directorNames.first {
+      Task {
+        let filter = MediaItemsFilter(contentType: contentType, genres: [], countries: [],
+                                      year: nil, age: nil, sort: "rating-", director: director)
+        if let response = try? await itemsService.filter(filter: filter, page: nil) {
+          moreFromDirector = response.items.filter { $0.id != mediaItem.id }.prefix(15).map { $0 }
+        }
+      }
+    }
+    if let actor = castNames.first {
+      Task {
+        let filter = MediaItemsFilter(contentType: contentType, genres: [], countries: [],
+                                      year: nil, age: nil, sort: "rating-", cast: actor)
+        if let response = try? await itemsService.filter(filter: filter, page: nil) {
+          moreWithActor = response.items.filter { $0.id != mediaItem.id }.prefix(15).map { $0 }
+        }
+      }
+    }
+  }
+
   func startDownload(item: DownloadableMediaItem, file: FileInfo) {
     let meta = DownloadMeta.make(from: item, quality: file.quality)
 #if os(iOS)
     // Prefer the HLS master so the offline copy keeps full quality + every audio track (озвучка) +
     // subtitles, switchable during playback (mp4 would bake in a single track). macOS falls back to mp4.
     if let hlsURL = URL(string: file.url.hls4) {
-      AppContext.shared.hlsDownloadManager.startDownload(meta: meta, hlsURL: hlsURL)
-      toastMessage = "Download started".localized
+      switch AppContext.shared.hlsDownloadManager.startDownload(meta: meta, hlsURL: hlsURL) {
+      case .started:
+        toastMessage = .success("Download started".localized)
+      case .alreadyDownloading:
+        toastMessage = .info("Already downloading".localized)
+      case .alreadyDownloaded:
+        toastMessage = .info("Already downloaded".localized)
+      case .failed(let reason):
+        toastMessage = .error(reason)
+      }
       return
     }
 #endif
-    guard let url = URL(string: file.url.http) else { return }
+    guard let url = URL(string: file.url.http) else {
+      toastMessage = .error("Couldn't start download".localized)
+      return
+    }
     _ = downloadManager.startDownload(url: url, withMetadata: meta)
+    toastMessage = .success("Download started".localized)
   }
 
   /// Enqueues every episode of `season`. `quality` of nil downloads the best available per episode.
@@ -213,19 +299,19 @@ class MediaItemModel: ObservableObject {
       season: season,
       quality: quality)
     toastMessage = count > 0
-      ? String(format: "%d episodes queued".localized, count)
-      : "Nothing to download".localized
+      ? .success(String(format: "%d episodes queued".localized, count))
+      : .warning("Nothing to download".localized)
   }
 
   func toggleWatched() {
     let newState = !isMovieWatched
-    movieWatchedOverride = newState
+    AppContext.shared.libraryState.setMovieWatched(itemId: mediaItemId, value: newState)  // optimistic
     Task {
       do {
         try await actionsService.toggleWatching(id: mediaItemId, video: nil, season: nil)
-        fetchData()
+        toastMessage = newState ? .success("Marked as watched".localized) : .info("Marked as unwatched".localized)
       } catch {
-        movieWatchedOverride = !newState
+        AppContext.shared.libraryState.setMovieWatched(itemId: mediaItemId, value: !newState)  // revert
         errorHandler.setError(error)
       }
     }
@@ -233,44 +319,125 @@ class MediaItemModel: ObservableObject {
 
   func toggleEpisodeWatched(episode: Episode, season: Int) {
     let newState = !isEpisodeWatched(episode)
-    watchedOverrides[episode.id] = newState
+    AppContext.shared.libraryState.setEpisodeWatched(episodeId: episode.id, value: newState)  // optimistic
     Task {
       do {
         try await actionsService.toggleWatching(id: mediaItemId, video: episode.number, season: season)
-        fetchData()
+        toastMessage = newState ? .success("Marked as watched".localized) : .info("Marked as unwatched".localized)
       } catch {
-        watchedOverrides[episode.id] = !newState
+        AppContext.shared.libraryState.setEpisodeWatched(episodeId: episode.id, value: !newState)  // revert
         errorHandler.setError(error)
       }
     }
   }
 
   func toggleWatchlist() {
+    let current = AppContext.shared.libraryState.inWatchlist(itemId: mediaItemId) ?? (mediaItem.inWatchlist == true)
+    let newState = !current
+    AppContext.shared.libraryState.setWatchlist(itemId: mediaItemId, value: newState)  // optimistic
     Task {
       do {
         try await actionsService.toggleWatchlist(id: mediaItemId)
-        fetchData()
+        toastMessage = newState ? .success("Added to watchlist".localized) : .info("Removed from watchlist".localized)
       } catch {
+        AppContext.shared.libraryState.setWatchlist(itemId: mediaItemId, value: current)  // revert
         errorHandler.setError(error)
       }
     }
   }
 
   func loadBookmarkFolders() {
+    // Cached once per session in the library store; no refetch on every detail-screen appearance.
+    Task { await AppContext.shared.libraryState.loadBookmarkFoldersIfNeeded() }
+  }
+
+  func toggleBookmark(folderId: Int, folderTitle: String) {
+    let nowIn = AppContext.shared.libraryState.toggleBookmark(itemId: mediaItemId, folderId: folderId)  // optimistic
     Task {
       do {
-        bookmarkFolders = try await actionsService.fetchBookmarks()
+        try await actionsService.toggleBookmark(itemId: mediaItemId, folderId: folderId)
+        toastMessage = nowIn
+          ? .success(String(format: "Saved to %@".localized, folderTitle))
+          : .info(String(format: "Removed from %@".localized, folderTitle))
       } catch {
+        AppContext.shared.libraryState.setBookmark(itemId: mediaItemId, folderId: folderId, isOn: !nowIn)  // revert
         errorHandler.setError(error)
       }
     }
   }
 
-  func toggleBookmark(folderId: Int, folderTitle: String) {
+  /// Cast a like (`up: true` → `like=1`) or dislike (`up: false` → `like=0`). kino.pub votes are
+  /// one-time: the API answers `voted: true` when counted, or `voted: false` when the user already
+  /// voted (it can't be changed). We optimistically highlight + update the count, reverting if the
+  /// server says it didn't count.
+  /// Load Kinopoisk extras (facts / reviews / crew / stills) for this title via the kpapp.link proxy.
+  /// Requires a Kinopoisk id; each request is independent and best-effort (a failure hides its section).
+  func fetchExtras() {
+    guard let filmId = mediaItem.kinopoisk, filmId > 0 else { return }
+    Task { if let r = try? await extrasService.facts(filmId: filmId) { facts = r } }
+    Task { if let r = try? await extrasService.reviews(filmId: filmId) { reviews = r } }
+    Task { if let r = try? await extrasService.staff(filmId: filmId) { staff = r } }
+    Task { if let r = try? await extrasService.images(filmId: filmId) { images = r } }
+  }
+
+  /// kino.pub gives the aggregate as `rating_votes` (total) + `rating_percentage` (% positive), not
+  /// separate like/dislike counts, so derive them for the initial display. A real vote refreshes them.
+  /// Also restores the user's own remembered vote so their like/dislike stays visible on revisits.
+  private func seedVoteCounts() {
+    myVote = AppContext.shared.libraryState.userVote(itemId: mediaItemId).map { $0 ? .up : .down } ?? .none
+    let total = mediaItem.ratingVotes
+    guard total > 0 else { likeCount = 0; dislikeCount = 0; return }
+    let positive = Int((Double(total) * mediaItem.ratingPercentage / 100.0).rounded())
+    likeCount = min(max(positive, 0), total)
+    dislikeCount = total - likeCount
+  }
+
+  func vote(up: Bool) {
+    let target: UserVote = up ? .up : .down
+    // kino.pub votes are permanent: you can't switch a like to a dislike (or re-cast).
+    if myVote == target { return }
+    if myVote != .none {
+      toastMessage = .info("You've already rated this".localized)
+      return
+    }
+    // First vote for this title: optimistic highlight + count bump, remembered locally so it persists.
+    myVote = target
+    AppContext.shared.libraryState.setUserVote(itemId: mediaItemId, up: up)
+    if up { likeCount += 1 } else { dislikeCount += 1 }
     Task {
       do {
+        let result = try await actionsService.vote(id: mediaItemId, like: up ? 1 : 0)
+        if result.voted {
+          // Server counted it — trust its fresh totals.
+          if let p = result.positive.flatMap({ Int($0) }) { likeCount = p }
+          if let n = result.negative.flatMap({ Int($0) }) { dislikeCount = n }
+        } else {
+          // The account already voted earlier (e.g. on another device). Keep the user's choice
+          // visible, but undo the optimistic bump since the server didn't count it again.
+          if up { likeCount = max(0, likeCount - 1) } else { dislikeCount = max(0, dislikeCount - 1) }
+        }
+        toastMessage = .success(up ? "Liked".localized : "Disliked".localized)
+      } catch {
+        // Network failure — fully revert (including the remembered vote).
+        myVote = .none
+        AppContext.shared.libraryState.clearUserVote(itemId: mediaItemId)
+        if up { likeCount = max(0, likeCount - 1) } else { dislikeCount = max(0, dislikeCount - 1) }
+        errorHandler.setError(error)
+      }
+    }
+  }
+
+  /// Create a new bookmark folder and put this item in it, then refresh the shared folder list.
+  func createFolderAndAdd(named name: String) {
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else { return }
+    Task {
+      do {
+        let folderId = try await actionsService.createBookmarkFolder(title: title)
         try await actionsService.toggleBookmark(itemId: mediaItemId, folderId: folderId)
-        toastMessage = String(format: "Saved to %@".localized, folderTitle)
+        AppContext.shared.libraryState.setBookmark(itemId: mediaItemId, folderId: folderId, isOn: true)
+        await AppContext.shared.libraryState.reloadBookmarkFolders()
+        toastMessage = .success(String(format: "Saved to %@".localized, title))
       } catch {
         errorHandler.setError(error)
       }

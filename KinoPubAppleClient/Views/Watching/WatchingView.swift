@@ -19,29 +19,54 @@ struct WatchingView: View {
   // Local path: "New episodes" and "Watching" are two top-level screens — each owns its own
   // navigation stack so they never share one path binding (which would crash on switch).
   @State private var path: [Route] = []
+  @Environment(\.sectionEmbedded) private var sectionEmbedded
 
   init(model: @autoclosure @escaping () -> WatchingModel) {
     _model = StateObject(wrappedValue: model())
   }
 
   var body: some View {
-    NavigationStack(path: $path) {
-      VStack(spacing: 0) {
+    if sectionEmbedded {
+      sectionContent
+    } else {
+      NavigationStack(path: $path) {
+        sectionContent.routeDestinations()
+      }
+    }
+  }
+
+  private var sectionContent: some View {
+    // WidthReader gives the responsive grid the real width; the chips are the first scrolling
+    // element so the large title collapses on scroll.
+    WidthReader { width in
+      ScrollView {
         if model.tab == .newEpisodes {
           episodesTypePicker
+            .padding(.bottom, 4)
+        } else {
+          watchlistKindPicker
+            .padding(.bottom, 4)
         }
-        content
+        gridBody(width: width)
       }
-      .navigationTitle((model.tab == .newEpisodes ? "New episodes" : "Watching").localized)
-      #if !os(macOS)
-      .navigationBarTitleDisplayMode(.large)
-      #endif
-      .background(Color.KinoPub.background)
-      .task {
-        await model.fetchItems()
-      }
-      .routeDestinations()
-      .handleError(state: $errorHandler.state)
+      .refreshable { await model.refresh() }
+    }
+    .kinoScreen((model.tab == .newEpisodes ? "New episodes" : "Watching").localized)
+    .task {
+      await model.fetchItems()
+    }
+    .handleError(state: $errorHandler.state)
+  }
+
+  @ViewBuilder
+  private func gridBody(width: CGFloat) -> some View {
+    if model.isLoading {
+      skeletonGrid(width: width)
+    } else if model.serials.isEmpty {
+      EmptyStateView(systemImage: "play.tv", title: "Nothing here yet".localized)
+        .frame(minHeight: 320)
+    } else {
+      serialsGrid(width: width)
     }
   }
 
@@ -57,52 +82,42 @@ struct WatchingView: View {
                   ))
   }
 
-  @ViewBuilder
-  var content: some View {
-    if model.isLoading {
-      // Same poster-placeholder grid as the catalogs, so the loading skeleton is consistent.
-      skeletonGrid
-    } else if model.serials.isEmpty {
-      EmptyStateView(systemImage: "play.tv", title: "No series here yet".localized)
-    } else {
-      serialsGrid
-    }
+  // Serials vs movies sub-filter for "Я смотрю".
+  var watchlistKindPicker: some View {
+    FilterChipBar(items: WatchlistKind.allCases.map {
+                    FilterChipItem(id: $0.rawValue, title: $0.title.localized)
+                  },
+                  selection: Binding(
+                    get: { model.watchlistKind.rawValue },
+                    set: { if let kind = WatchlistKind(rawValue: $0) {
+                      model.select(watchlistKind: kind)
+                    } }
+                  ))
   }
 
-  private var gridColumns: [GridItem] {
-    [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .top)]
-  }
-
-  var serialsGrid: some View {
-    ScrollView {
-      LazyVGrid(columns: gridColumns, spacing: 24) {
-        ForEach(model.serials) { serial in
-          NavigationLink(value: Route.detailsByID(serial.id)) {
-            WatchingSerialView(serial: serial)
-          }
-          #if os(macOS)
-          .buttonStyle(PlainButtonStyle())
-          #endif
+  private func serialsGrid(width: CGFloat) -> some View {
+    LazyVGrid(columns: PosterGridLayout.columns(width: width, horizontalPadding: 20), spacing: 24) {
+      ForEach(model.serials) { serial in
+        NavigationLink(value: Route.detailsByID(serial.id)) {
+          WatchingSerialView(serial: serial)
         }
+        #if os(macOS)
+        .buttonStyle(PlainButtonStyle())
+        #endif
       }
-      .padding(.horizontal, 20)
-      .padding(.top, 8)
     }
-    .refreshable {
-      await model.refresh()
-    }
+    .padding(.horizontal, 20)
+    .padding(.top, 8)
   }
 
-  private var skeletonGrid: some View {
-    ScrollView {
-      LazyVGrid(columns: gridColumns, spacing: 24) {
-        ForEach(0..<12, id: \.self) { _ in
-          PosterCard.placeholder(width: 150)
-        }
+  private func skeletonGrid(width: CGFloat) -> some View {
+    LazyVGrid(columns: PosterGridLayout.columns(width: width, horizontalPadding: 20), spacing: 24) {
+      ForEach(0..<12, id: \.self) { _ in
+        PosterCard.placeholder(width: nil)
       }
-      .padding(.horizontal, 20)
-      .padding(.top, 8)
     }
+    .padding(.horizontal, 20)
+    .padding(.top, 8)
   }
 }
 

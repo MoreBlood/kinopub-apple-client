@@ -43,7 +43,8 @@ struct MainView: View {
         }
       }
       .searchable(text: $catalog.query, placement: .automatic)
-      .navigationTitle(catalog.title.localized)
+      .kinoScreen(catalog.title.localized)
+      .moreBackButton()
       .toolbar {
         ToolbarItem(placement: toolbarItemPlacement) {
           Button {
@@ -96,7 +97,7 @@ struct MainView: View {
         await catalog.refresh()
       }, navigationLinkProvider: { item in
         RouteLinkProvider().link(for: item)
-      })
+      }, statusOverlay: { AnyView(MediaCardStatusBadge(item: $0)) })
     }
   }
   
@@ -157,11 +158,11 @@ struct FilteredCatalogView: View {
         await catalog.refresh()
       }, navigationLinkProvider: { item in
         linkProvider.link(for: item)
-      })
+      }, statusOverlay: { AnyView(MediaCardStatusBadge(item: $0)) })
     }
     .searchable(text: $catalog.query, placement: .automatic)
-    .background(Color.KinoPub.background)
-    .navigationTitle(catalog.title.localized)
+    .kinoScreen(catalog.title.localized)
+    .moreBackButton()
     .toolbar {
       ToolbarItem(placement: toolbarItemPlacement) {
         Button { showShortCutPicker = true } label: {
@@ -206,8 +207,6 @@ struct PersonSearchView: View {
   private let title: String
   private let linkProvider: NavigationLinkProvider
 
-  private let resultsColumns = [GridItem(.adaptive(minimum: 130), spacing: 16)]
-
   init(model: @autoclosure @escaping () -> SearchModel,
        query: String,
        field: String,
@@ -221,25 +220,26 @@ struct PersonSearchView: View {
   }
 
   var body: some View {
-    ScrollView {
-      LazyVGrid(columns: resultsColumns, spacing: 16) {
-        ForEach(model.results, id: \.id) { item in
-          if item.skeleton ?? false {
-            PosterCard.placeholder()
-          } else {
-            NavigationLink(value: linkProvider.link(for: item)) {
-              PosterCard(imageURL: item.posters.medium, title: item.localizedTitle)
-            }
+    WidthReader { width in
+      ScrollView {
+        LazyVGrid(columns: PosterGridLayout.columns(width: width), spacing: 16) {
+          ForEach(model.results, id: \.id) { item in
+            if item.skeleton ?? false {
+              PosterCard.placeholder(width: nil)
+            } else {
+              NavigationLink(value: linkProvider.link(for: item)) {
+                PosterCard(imageURL: item.posters.medium, title: item.localizedTitle, width: nil)
+              }
 #if os(macOS)
-            .buttonStyle(.plain)
+              .buttonStyle(.plain)
 #endif
+            }
           }
         }
+        .padding(16)
       }
-      .padding(16)
     }
-    .background(Color.KinoPub.background)
-    .navigationTitle(title)
+    .kinoScreen(title)
     .task {
       model.preset(query: query, field: field)
     }
