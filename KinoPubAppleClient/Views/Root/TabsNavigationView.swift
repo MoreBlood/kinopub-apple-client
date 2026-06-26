@@ -27,8 +27,12 @@ struct TabsNavigationView: View {
   
   var body: some View {
     TabView {
+      searchTab
       mainTab
+      sportTab
       bookmarksTab
+      watchingTab
+      historyTab
       downloadsTab
       profileTab
     }
@@ -47,17 +51,39 @@ struct TabsNavigationView: View {
     }
   }
   
+  var searchTab: some View {
+    SearchView(model: SearchModel(itemsService: appContext.contentService,
+                                  authState: authState,
+                                  errorHandler: errorHandler))
+    .tag(NavigationTabs.search)
+    .tabItem {
+      Label("Search", systemImage: "magnifyingglass")
+    }
+    .toolbarBackground(Color.KinoPub.background, for: placement)
+  }
+
   var mainTab: some View {
-    MainView(catalog: MediaCatalog(itemsService: appContext.contentService,
-                                   authState: authState,
-                                   errorHandler: errorHandler))
+    HomeView(model: HomeModel(itemsService: appContext.contentService,
+                              authState: authState,
+                              errorHandler: errorHandler))
     .tag(NavigationTabs.main)
     .tabItem {
-      Label("Main", systemImage: "house")
+      Label("Home", systemImage: "house")
     }
     .toolbarBackground(Color.KinoPub.background, for: placement)
   }
   
+  var sportTab: some View {
+    SportView(model: SportModel(itemsService: appContext.contentService,
+                                authState: authState,
+                                errorHandler: errorHandler))
+    .tag(NavigationTabs.sport)
+    .tabItem {
+      Label("Sport", systemImage: "sportscourt")
+    }
+    .toolbarBackground(Color.KinoPub.background, for: placement)
+  }
+
   var bookmarksTab: some View {
     BookmarksView(catalog: BookmarksCatalog(itemsService: appContext.contentService,
                                             authState: authState,
@@ -69,6 +95,28 @@ struct TabsNavigationView: View {
     .toolbarBackground(Color.KinoPub.background, for: placement)
   }
   
+  var watchingTab: some View {
+    WatchingView(model: WatchingModel(itemsService: appContext.contentService,
+                                      authState: authState,
+                                      errorHandler: errorHandler))
+    .tag(NavigationTabs.watching)
+    .tabItem {
+      Label("Watching", systemImage: "play.tv")
+    }
+    .toolbarBackground(Color.KinoPub.background, for: placement)
+  }
+
+  var historyTab: some View {
+    HistoryView(catalog: HistoryModel(itemsService: appContext.contentService,
+                                      authState: authState,
+                                      errorHandler: errorHandler))
+    .tag(NavigationTabs.history)
+    .tabItem {
+      Label("History", systemImage: "clock.arrow.circlepath")
+    }
+    .toolbarBackground(Color.KinoPub.background, for: placement)
+  }
+
   var downloadsTab: some View {
     DownloadsView(catalog: DownloadsCatalog(downloadsDatabase: appContext.downloadedFilesDatabase, downloadManager: appContext.downloadManager))
       .tag(NavigationTabs.downloads)

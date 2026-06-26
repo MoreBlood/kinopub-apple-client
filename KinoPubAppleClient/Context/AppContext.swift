@@ -35,6 +35,7 @@ typealias AppContextProtocol = AuthorizationServiceProvider
 & FileSaverProvider
 & UserServiceProvider
 & UserActionsServiceProvider
+& LocalWatchProgressProvider
 
 // MARK: - AppContext
 
@@ -50,7 +51,8 @@ struct AppContext: AppContextProtocol {
   var downloadManager: DownloadManager<DownloadMeta>
   var downloadedFilesDatabase: DownloadedFilesDatabase<DownloadMeta>
   var actionsService: UserActionsService
-  
+  var localProgressStore: LocalWatchProgressStore
+
   static let shared: AppContext = {
     let configuration = BundleConfiguration()
     let keychainStorage = KeychainStorageImpl()
@@ -60,7 +62,10 @@ struct AppContext: AppContextProtocol {
     
     let fileSaver = FileSaver()
     let downloadedFilesDatabase = DownloadedFilesDatabase<DownloadMeta>(fileSaver: fileSaver)
-    let downloadManager = DownloadManager<DownloadMeta>(fileSaver: fileSaver, database: downloadedFilesDatabase)
+    let downloadsControlDatabase = DownloadsControlDatabase<DownloadMeta>(fileSaver: fileSaver)
+    let downloadManager = DownloadManager<DownloadMeta>(fileSaver: fileSaver,
+                                                        database: downloadedFilesDatabase,
+                                                        controlDatabase: downloadsControlDatabase)
     // Api Client
     let apiClient = makeApiClient(with: configuration.baseURL, accessTokenService: accessTokenService)
     
@@ -76,7 +81,8 @@ struct AppContext: AppContextProtocol {
                       fileSaver: fileSaver,
                       downloadManager: downloadManager,
                       downloadedFilesDatabase: downloadedFilesDatabase,
-                      actionsService: UserActionsServiceImpl(apiClient: apiClient))
+                      actionsService: UserActionsServiceImpl(apiClient: apiClient),
+                      localProgressStore: LocalWatchProgressStore())
   }()
   
   // MARK: - API Client building

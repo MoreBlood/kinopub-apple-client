@@ -16,6 +16,28 @@ protocol NavigationLinkProvider {
   func season(for season: Season) -> any Hashable
 }
 
+struct SearchRoutesLinkProvider: NavigationLinkProvider {
+  func link(for item: MediaItem) -> any Hashable {
+    SearchRoutes.details(item)
+  }
+
+  func player(for item: any PlayableItem) -> any Hashable {
+    SearchRoutes.player(item)
+  }
+
+  func trailerPlayer(for item: any PlayableItem) -> any Hashable {
+    SearchRoutes.trailerPlayer(item)
+  }
+
+  func seasons(for seasons: [Season]) -> any Hashable {
+    SearchRoutes.seasons(seasons)
+  }
+
+  func season(for season: Season) -> any Hashable {
+    SearchRoutes.season(season)
+  }
+}
+
 struct MainRoutesLinkProvider: NavigationLinkProvider {
   func link(for item: MediaItem) -> any Hashable {
     MainRoutes.details(item)
@@ -57,6 +79,50 @@ struct BookmarksRoutesLinkProvider: NavigationLinkProvider {
   
   func season(for season: Season) -> any Hashable {
     BookmarksRoutes.season(season)
+  }
+}
+
+struct HistoryRoutesLinkProvider: NavigationLinkProvider {
+  func link(for item: MediaItem) -> any Hashable {
+    HistoryRoutes.details(item)
+  }
+
+  func player(for item: any PlayableItem) -> any Hashable {
+    HistoryRoutes.player(item)
+  }
+
+  func trailerPlayer(for item: any PlayableItem) -> any Hashable {
+    HistoryRoutes.trailerPlayer(item)
+  }
+
+  func seasons(for seasons: [Season]) -> any Hashable {
+    HistoryRoutes.seasons(seasons)
+  }
+
+  func season(for season: Season) -> any Hashable {
+    HistoryRoutes.season(season)
+  }
+}
+
+struct WatchingRoutesLinkProvider: NavigationLinkProvider {
+  func link(for item: MediaItem) -> any Hashable {
+    WatchingRoutes.details(item.id)
+  }
+
+  func player(for item: any PlayableItem) -> any Hashable {
+    WatchingRoutes.player(item)
+  }
+
+  func trailerPlayer(for item: any PlayableItem) -> any Hashable {
+    WatchingRoutes.trailerPlayer(item)
+  }
+
+  func seasons(for seasons: [Season]) -> any Hashable {
+    WatchingRoutes.seasons(seasons)
+  }
+
+  func season(for season: Season) -> any Hashable {
+    WatchingRoutes.season(season)
   }
 }
 
