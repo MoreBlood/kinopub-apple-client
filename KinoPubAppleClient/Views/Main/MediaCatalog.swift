@@ -30,16 +30,28 @@ class MediaCatalog: ObservableObject {
     contentType.title
   }
 
+  /// Number of active filter facets (drives the toolbar filter badge).
+  var activeFilterCount: Int {
+    activeFilter?.activeCount ?? 0
+  }
+
+  /// Whether the sort/shortcut differs from the section default (drives the sort dot).
+  var isSortNonDefault: Bool {
+    shortcut != .hot
+  }
+
   init(itemsService: VideoContentService,
        authState: AuthState,
        errorHandler: ErrorHandler,
        contentType: MediaType = .movie,
-       shortcut: MediaShortcut = .hot) {
+       shortcut: MediaShortcut = .hot,
+       filter: MediaItemsFilter? = nil) {
     self.itemsService = itemsService
     self.authState = authState
     self.errorHandler = errorHandler
-    self.contentType = contentType
+    self.contentType = filter?.contentType ?? contentType
     self.shortcut = shortcut
+    self.activeFilter = filter
     subscribe()
   }
 
@@ -52,7 +64,7 @@ class MediaCatalog: ObservableObject {
     do {
       let page = pagination != nil ? pagination!.current + 1 : nil
       if !query.isEmpty {
-        let data = try await itemsService.search( query: query, page: page)
+        let data = try await itemsService.search(query: query, contentType: nil, field: nil, page: page)
         handleData(data)
       } else if let activeFilter = activeFilter {
         let data = try await itemsService.filter(filter: activeFilter, page: page)

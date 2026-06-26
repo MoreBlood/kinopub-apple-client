@@ -15,16 +15,15 @@ import SkeletonUI
 struct MediaItemView: View {
 
   @EnvironmentObject var errorHandler: ErrorHandler
+  @EnvironmentObject private var navigationState: NavigationState
   @Environment(\.appContext) private var appContext
+#if os(iOS)
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
   @StateObject private var itemModel: MediaItemModel
 
   @State private var plotExpanded: Bool = false
   @State private var selectedSeasonNumber: Int?
-
-  // Download flow (mirrors the mechanism previously in MediaItemDescriptionCard).
-  @State private var selectedDownloadableItem: DownloadableMediaItem?
-  @State private var showDownloadPicker: Bool = false
-  @State private var showDownloadableItemPicker: Bool = false
 
   init(model: @autoclosure @escaping () -> MediaItemModel) {
     _itemModel = StateObject(wrappedValue: model())
@@ -32,6 +31,49 @@ struct MediaItemView: View {
 
   private var mediaItem: MediaItem { itemModel.mediaItem }
   private var isSkeleton: Bool { !itemModel.itemLoaded }
+
+  /// True when the app uses the sidebar (iPad/macOS) so facets can deep-link into a section.
+  private var usesSidebarSections: Bool {
+#if os(macOS)
+    return true
+#else
+    return horizontalSizeClass == .regular
+#endif
+  }
+
+  /// A tappable facet (genre/country/year). On wide layouts it selects the matching Library
+  /// section in the sidebar and pre-filters it; on compact it pushes a filtered catalog.
+  @ViewBuilder
+  private func sectionFacet<Label: View>(filter: MediaItemsFilter,
+                                         route: (any Hashable)?,
+                                         @ViewBuilder label: () -> Label) -> some View {
+    if usesSidebarSections {
+      Button {
+        navigationState.pendingCategoryFilter = filter
+        navigationState.sidebarSelection = .category(filter.contentType)
+      } label: {
+        label()
+      }
+      .buttonStyle(.plain)
+    } else {
+      facetLink(route, label: label)
+    }
+  }
+
+  /// Wraps `label` in a NavigationLink to `route` when one exists; otherwise
+  /// renders the label as-is. Lets tappable metadata degrade gracefully on
+  /// link providers that don't support facet routes.
+  @ViewBuilder
+  private func facetLink<Label: View>(_ route: (any Hashable)?, @ViewBuilder label: () -> Label) -> some View {
+    if let route {
+      NavigationLink(value: route) {
+        label()
+      }
+      .buttonStyle(.plain)
+    } else {
+      label()
+    }
+  }
 
   var body: some View {
     ScrollView(.vertical) {
@@ -50,24 +92,6 @@ struct MediaItemView: View {
     .background(Color.KinoPub.background)
     // Let the hero cover bleed up under the (transparent) navigation bar.
     .ignoresSafeArea(edges: .top)
-    // Picker to select episode or entire media to download.
-    .confirmationDialog("", isPresented: $showDownloadableItemPicker, titleVisibility: .hidden) {
-      ForEach(mediaItem.downloadableItems) { item in
-        Button(item.name) {
-          selectedDownloadableItem = item
-          showDownloadPicker = true
-        }
-      }
-    }
-    // Picker to select the quality of the item to download.
-    .confirmationDialog("", isPresented: $showDownloadPicker, titleVisibility: .hidden) {
-      ForEach(selectedDownloadableItem?.files ?? []) { file in
-        Button(file.quality) {
-          guard let selectedDownloadableItem else { return }
-          itemModel.startDownload(item: selectedDownloadableItem, file: file)
-        }
-      }
-    }
     #if os(iOS)
     .toolbar(.hidden, for: .tabBar)
     .toolbarBackground(.hidden, for: .navigationBar)
@@ -79,7 +103,10 @@ struct MediaItemView: View {
     }
     // Cache artwork/title locally so a started title can resume in Continue Watching.
     .onChange(of: itemModel.itemLoaded) { loaded in
-      if loaded { appContext.localProgressStore.cacheItem(itemModel.mediaItem) }
+      if loaded {
+        appContext.localProgressStore.cacheItem(itemModel.mediaItem)
+        Task { await itemModel.loadCastPhotos() }
+      }
     }
     .handleError(state: $errorHandler.state)
   }
@@ -87,7 +114,7 @@ struct MediaItemView: View {
   // MARK: - Hero
 
   private var hero: some View {
-    HeroBackdrop(imageURL: mediaItem.posters.wide ?? mediaItem.posters.big, height: 460) {
+    HeroBackdrop(imageURL: mediaItem.posters.wide ?? mediaItem.posters.big, height: 460, tallBlur: true, blurReduction: 50) {
       VStack(alignment: .leading, spacing: 10) {
         Text(mediaItem.localizedTitle)
           .font(.system(size: 34, weight: .bold))
@@ -95,15 +122,15 @@ struct MediaItemView: View {
           .skeleton(enabled: isSkeleton, size: CGSize(width: 240, height: 36))
 
         Text(genreLine)
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(.white.opacity(0.85))
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(.white)
           .skeleton(enabled: isSkeleton, size: CGSize(width: 180, height: 16))
 
         if !mediaItem.plot.isEmpty {
           VStack(alignment: .leading, spacing: 4) {
             Text(mediaItem.plot)
               .font(.system(size: 14))
-              .foregroundStyle(.white.opacity(0.85))
+              .foregroundStyle(.white.opacity(0.95))
               .lineLimit(plotExpanded ? nil : 2)
               .multilineTextAlignment(.leading)
             Button(plotExpanded ? "Свернуть" : "ЕЩЕ") {
@@ -172,8 +199,13 @@ struct MediaItemView: View {
   private var heroActions: some View {
     HStack(spacing: 12) {
       playButton
-      watchlistButton
-      watchedButton
+      // Watchlist ("Буду смотреть") is a serials-only feature on kino.pub; for movies use Bookmarks.
+      if mediaItem.isSeries {
+        watchlistButton
+      } else {
+        // Whole-item "watched" applies to movies; series are marked per-episode (long-press).
+        watchedButton
+      }
       bookmarkMenu
       downloadButton
       if mediaItem.trailer?.url != nil {
@@ -197,7 +229,9 @@ struct MediaItemView: View {
   }
 
   private var watchedButton: some View {
-    circleIconButton("eye", accessibility: "Mark Watched") {
+    let watched = itemModel.isMovieWatched
+    return circleIconButton(watched ? "eye.fill" : "eye",
+                            accessibility: watched ? "Mark as Unwatched" : "Mark as Watched") {
       itemModel.toggleWatched()
     }
   }
@@ -223,24 +257,31 @@ struct MediaItemView: View {
   }
 
   private var downloadButton: some View {
-    circleIconButton("arrow.down.to.line", accessibility: "Download") {
-      startDownloadFlow()
+    Menu {
+      downloadMenu
+    } label: {
+      circleIcon("arrow.down.to.line")
     }
+    .menuIndicator(.hidden)
+#if os(macOS)
+    .menuStyle(.borderlessButton)
+#endif
+    .accessibilityLabel("Download")
   }
 
   @ViewBuilder
   private var playButton: some View {
-    let title = (mediaItem.isSeries ? "Watch" : "Play").localized
-    if mediaItem.isSeries, let firstEpisode = firstPlayableEpisode {
-      NavigationLink(value: itemModel.linkProvider.player(for: firstEpisode)) {
-        playLabel(title)
+    let title = (hasResume ? "Continue" : (mediaItem.isSeries ? "Watch" : "Play")).localized
+    if mediaItem.isSeries, let episode = seriesPlayEpisode {
+      NavigationLink(value: itemModel.linkProvider.player(for: episode)) {
+        playLabel(title, subtitle: resumeSubtitle)
       }
       #if os(macOS)
       .buttonStyle(.plain)
       #endif
     } else {
       NavigationLink(value: itemModel.linkProvider.player(for: mediaItem)) {
-        playLabel(title)
+        playLabel(title, subtitle: resumeSubtitle)
       }
       #if os(macOS)
       .buttonStyle(.plain)
@@ -248,15 +289,65 @@ struct MediaItemView: View {
     }
   }
 
-  private func playLabel(_ title: String) -> some View {
-    HStack(spacing: 8) {
+  // MARK: - Continue ("Netflix-style") resume logic — shared with Home via MediaItem.continueEpisode()
+
+  /// The series episode to continue (shared logic with the Home shelf).
+  private var continueTarget: (season: Season, episode: Episode)? {
+    mediaItem.continueEpisode()
+  }
+
+  /// Whether the play button should read "Continue" rather than "Play"/"Watch".
+  private var hasResume: Bool {
+    if mediaItem.isSeries { return continueTarget != nil }
+    return (mediaItem.videos?.first?.watching.time ?? 0) > 0
+  }
+
+  /// Episode to start for a series: the continue target if any, else the first episode.
+  private var seriesPlayEpisode: Episode? {
+    if let target = continueTarget {
+      return filledEpisode(target.episode, in: target.season)
+    }
+    return firstPlayableEpisode
+  }
+
+  private func playLabel(_ title: String, subtitle: String? = nil) -> some View {
+    HStack(spacing: 10) {
       Image(systemName: "play.fill")
-      Text(title).font(.system(size: 16, weight: .semibold))
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title).font(.system(size: 16, weight: .semibold))
+        if let subtitle {
+          Text(subtitle)
+            .font(.system(size: 11, weight: .medium))
+            .opacity(0.85)
+        }
+      }
     }
     .foregroundStyle(.white)
     .padding(.horizontal, 22)
-    .padding(.vertical, 12)
+    .padding(.vertical, subtitle == nil ? 12 : 8)
     .background(Capsule().fill(Color.KinoPub.accent))
+  }
+
+  /// Resume detail shown under "Continue": "S{n} · E{n} · {time}" for series, just time for movies.
+  private var resumeSubtitle: String? {
+    guard hasResume else { return nil }
+    if mediaItem.isSeries, let target = continueTarget {
+      let base = "S\(target.season.number) · E\(target.episode.number)"
+      let time = target.episode.watching.time
+      return time > 0 ? "\(base) · \(Self.resumeTime(time))" : base
+    }
+    if let time = mediaItem.videos?.first?.watching.time, time > 0 {
+      return Self.resumeTime(time)
+    }
+    return nil
+  }
+
+  private static func resumeTime(_ seconds: Int) -> String {
+    let formatter = DateComponentsFormatter()
+    formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute, .second] : [.minute, .second]
+    formatter.unitsStyle = .positional
+    formatter.zeroFormattingBehavior = .pad
+    return formatter.string(from: TimeInterval(seconds)) ?? ""
   }
 
   private func circleIcon(_ systemName: String) -> some View {
@@ -279,15 +370,45 @@ struct MediaItemView: View {
     .accessibilityLabel(accessibility)
   }
 
-  private func startDownloadFlow() {
-    if (mediaItem.seasons?.count ?? 0) > 0 {
-      showDownloadableItemPicker = true
+  // MARK: - Download menu (Season ▸ Episode ▸ Quality)
+
+  @ViewBuilder
+  private var downloadMenu: some View {
+    if mediaItem.isSeries, let seasons = mediaItem.seasons, !seasons.isEmpty {
+      ForEach(seasons, id: \.number) { season in
+        Menu("\("Season".localized) \(season.number)") {
+          ForEach(season.episodes, id: \.id) { episode in
+            Menu("S\(season.number)E\(episode.number)") {
+              qualityButtons(for: episodeDownloadable(episode, in: season))
+            }
+          }
+        }
+      }
     } else {
-      selectedDownloadableItem = DownloadableMediaItem(name: mediaItem.title,
-                                                       files: mediaItem.files,
-                                                       mediaItem: mediaItem,
-                                                       watchingMetadata: WatchingMetadata(id: mediaItem.id, video: nil, season: nil))
-      showDownloadPicker = true
+      qualityButtons(for: movieDownloadable)
+    }
+  }
+
+  private var movieDownloadable: DownloadableMediaItem {
+    DownloadableMediaItem(name: mediaItem.title,
+                          files: mediaItem.files,
+                          mediaItem: mediaItem,
+                          watchingMetadata: WatchingMetadata(id: mediaItem.id, video: nil, season: nil))
+  }
+
+  private func episodeDownloadable(_ episode: Episode, in season: Season) -> DownloadableMediaItem {
+    DownloadableMediaItem(name: "S\(season.number)E\(episode.number)",
+                          files: episode.files,
+                          mediaItem: mediaItem,
+                          watchingMetadata: WatchingMetadata(id: episode.id, video: episode.number, season: season.number))
+  }
+
+  @ViewBuilder
+  private func qualityButtons(for item: DownloadableMediaItem) -> some View {
+    ForEach(item.files) { file in
+      Button(file.quality) {
+        itemModel.startDownload(item: item, file: file)
+      }
     }
   }
 
@@ -296,6 +417,7 @@ struct MediaItemView: View {
           let episode = season.episodes.first else { return nil }
     episode.seasonNumber = season.number
     episode.mediaId = season.mediaId ?? mediaItem.id
+    episode.mediaTitle = mediaItem.localizedTitle
     return episode
   }
 
@@ -317,6 +439,14 @@ struct MediaItemView: View {
                               title: episode.fixedTitle,
                               footnote: "\(max(episode.duration / 60, 1)) мин",
                               progress: episodeProgress(episode))
+                  .overlay(alignment: .topTrailing) {
+                    if itemModel.isEpisodeWatched(episode) {
+                      Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white, Color.KinoPub.accent)
+                        .padding(8)
+                    }
+                  }
                 }
                 #if os(macOS)
                 .buttonStyle(.plain)
@@ -324,17 +454,14 @@ struct MediaItemView: View {
                 .id(episode.id)
                 .contextMenu {
                   Button {
-                    itemModel.toggleEpisodeWatched(episodeNumber: episode.number, season: season.number)
+                    itemModel.toggleEpisodeWatched(episode: episode, season: season.number)
                   } label: {
-                    Label(episode.watched > 0 ? "Mark as Unwatched".localized : "Mark as Watched".localized,
-                          systemImage: episode.watched > 0 ? "checkmark.circle" : "circle")
+                    let watched = itemModel.isEpisodeWatched(episode)
+                    Label(watched ? "Mark as Unwatched".localized : "Mark as Watched".localized,
+                          systemImage: watched ? "checkmark.circle" : "circle")
                   }
-                  Button {
-                    selectedDownloadableItem = DownloadableMediaItem(name: "S\(season.number)E\(episode.number)",
-                                                                     files: episode.files,
-                                                                     mediaItem: mediaItem,
-                                                                     watchingMetadata: WatchingMetadata(id: episode.id, video: episode.number, season: season.number))
-                    showDownloadPicker = true
+                  Menu {
+                    qualityButtons(for: episodeDownloadable(episode, in: season))
                   } label: {
                     Label("Download".localized, systemImage: "arrow.down.circle")
                   }
@@ -427,12 +554,15 @@ struct MediaItemView: View {
   private func filledEpisode(_ episode: Episode, in season: Season) -> Episode {
     episode.seasonNumber = season.number
     episode.mediaId = season.mediaId ?? mediaItem.id
+    episode.mediaTitle = mediaItem.localizedTitle
     return episode
   }
 
   private func episodeProgress(_ episode: Episode) -> Double? {
-    if episode.watched > 0 { return 1.0 }
-    if episode.watching.time > 0 { return 0.5 }
+    if itemModel.isEpisodeWatched(episode) { return 1.0 }
+    if episode.duration > 0, episode.watching.time > 0 {
+      return min(max(Double(episode.watching.time) / Double(episode.duration), 0.02), 1.0)
+    }
     return nil
   }
 
@@ -482,10 +612,16 @@ struct MediaItemView: View {
     if !actors.isEmpty || !directors.isEmpty {
       MediaShelf(title: "Cast & Crew".localized, showsChevron: false) {
         ForEach(directors, id: \.self) { name in
-          CastAvatarView(name: name, role: "Director".localized)
+          facetLink(itemModel.directorRoute(name)) {
+            CastAvatarView(imageURL: itemModel.personImages[name]?.absoluteString,
+                           name: name, role: "Director".localized)
+          }
         }
         ForEach(actors, id: \.self) { name in
-          CastAvatarView(name: name, role: "Actor".localized)
+          facetLink(itemModel.actorRoute(name)) {
+            CastAvatarView(imageURL: itemModel.personImages[name]?.absoluteString,
+                           name: name, role: "Actor".localized)
+          }
         }
       }
     }
@@ -500,12 +636,7 @@ struct MediaItemView: View {
         Text("Description")
           .font(.system(size: 22, weight: .bold))
           .foregroundStyle(Color.KinoPub.text)
-        let genres = mediaItem.genres.compactMap { $0.title }.joined(separator: " · ").uppercased()
-        if !genres.isEmpty {
-          Text(genres)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.KinoPub.subtitle)
-        }
+        genreChips
         Text(mediaItem.plot)
           .font(.system(size: 14))
           .foregroundStyle(Color.KinoPub.text)
@@ -521,10 +652,46 @@ struct MediaItemView: View {
     }
   }
 
+  /// Tappable genre chips. Each opens a catalog filtered by that genre, scoped
+  /// to this item's own content type (a serial's genre opens serials, etc.).
+  @ViewBuilder
+  private var genreChips: some View {
+    let genres = mediaItem.genres.filter { ($0.title?.isEmpty == false) }
+    if !genres.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(genres, id: \.id) { genre in
+            sectionFacet(filter: itemModel.genreFilter(id: genre.id),
+                         route: itemModel.genreRoute(id: genre.id, title: genre.title ?? "")) {
+              chip(genre.title?.uppercased() ?? "")
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func chip(_ text: String) -> some View {
+    Text(text)
+      .font(.system(size: 12, weight: .semibold))
+      .foregroundStyle(Color.KinoPub.accent)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(
+        Capsule().fill(Color.KinoPub.accent.opacity(0.15))
+      )
+  }
+
   // MARK: - Information & Languages
 
   private var infoSection: some View {
-    MediaItemInfoSection(mediaItem: mediaItem)
+    MediaItemInfoSection(mediaItem: mediaItem,
+                         itemModel: itemModel,
+                         usesSidebar: usesSidebarSections,
+                         openSection: { filter in
+                           navigationState.pendingCategoryFilter = filter
+                           navigationState.sidebarSelection = .category(filter.contentType)
+                         })
       .padding(.horizontal, 20)
   }
 }
@@ -537,6 +704,22 @@ struct MediaItemView: View {
 private struct MediaItemInfoSection: View {
 
   let mediaItem: MediaItem
+  @ObservedObject var itemModel: MediaItemModel
+  let usesSidebar: Bool
+  let openSection: (MediaItemsFilter) -> Void
+
+  /// A tappable facet that deep-links into a section (wide) or pushes a filtered catalog (compact).
+  @ViewBuilder
+  private func sectionFacet<Label: View>(filter: MediaItemsFilter,
+                                         route: (any Hashable)?,
+                                         @ViewBuilder label: () -> Label) -> some View {
+    if usesSidebar {
+      Button { openSection(filter) } label: { label() }
+        .buttonStyle(.plain)
+    } else {
+      facetLink(route, label: label)
+    }
+  }
 
   var body: some View {
     // Prefer a two-column layout, but fall back to a stacked layout when the
@@ -561,16 +744,50 @@ private struct MediaItemInfoSection: View {
       sectionTitle("Information".localized)
 
       if mediaItem.year > 0 {
-        infoRow(label: "Premiere".localized, value: "\(mediaItem.year)")
+        facetRow(label: "Premiere".localized,
+                 value: "\(mediaItem.year)",
+                 filter: itemModel.yearFilter(mediaItem.year),
+                 route: itemModel.yearRoute(mediaItem.year))
       }
 
-      let countries = mediaItem.countries.map { $0.title }.joined(separator: ", ")
-      if !countries.isEmpty {
-        infoRow(label: "Country".localized, value: countries)
+      if !mediaItem.countries.isEmpty {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Country".localized.uppercased())
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.KinoPub.subtitle)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+              ForEach(Array(mediaItem.countries.enumerated()), id: \.offset) { _, country in
+                sectionFacet(filter: itemModel.countryFilter(id: country.id),
+                             route: itemModel.countryRoute(id: country.id, title: country.title)) {
+                  facetValueText(country.title, isLink: true)
+                }
+              }
+            }
+          }
+        }
       }
 
-      if !mediaItem.director.isEmpty {
-        infoRow(label: "Director", value: mediaItem.director)
+      if !itemModel.directorNames.isEmpty {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Director".localized.uppercased())
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.KinoPub.subtitle)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+              ForEach(Array(itemModel.directorNames.enumerated()), id: \.offset) { index, name in
+                if index > 0 {
+                  Text("•")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.KinoPub.subtitle)
+                }
+                facetLink(itemModel.directorRoute(name)) {
+                  facetValueText(name, isLink: itemModel.directorRoute(name) != nil)
+                }
+              }
+            }
+          }
+        }
       }
 
       if let imdbRating = mediaItem.imdbRating {
@@ -617,6 +834,44 @@ private struct MediaItemInfoSection: View {
         .font(.system(size: 14))
         .foregroundStyle(Color.KinoPub.text)
     }
+  }
+
+  /// An info row whose value is tappable (when a `route` exists) to open a
+  /// filtered catalog (e.g. year).
+  @ViewBuilder
+  private func facetRow(label: String, value: String, filter: MediaItemsFilter? = nil, route: (any Hashable)?) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(label.uppercased())
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Color.KinoPub.subtitle)
+      if let filter {
+        sectionFacet(filter: filter, route: route) {
+          facetValueText(value, isLink: route != nil)
+        }
+      } else {
+        facetLink(route) {
+          facetValueText(value, isLink: route != nil)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func facetLink<Label: View>(_ route: (any Hashable)?, @ViewBuilder label: () -> Label) -> some View {
+    if let route {
+      NavigationLink(value: route) {
+        label()
+      }
+      .buttonStyle(.plain)
+    } else {
+      label()
+    }
+  }
+
+  private func facetValueText(_ value: String, isLink: Bool) -> some View {
+    Text(value)
+      .font(.system(size: 14, weight: isLink ? .semibold : .regular))
+      .foregroundStyle(isLink ? Color.KinoPub.accent : Color.KinoPub.text)
   }
 
   @ViewBuilder

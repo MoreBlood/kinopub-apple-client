@@ -25,6 +25,25 @@ class MediaItemModel: ObservableObject {
   @Published public var itemLoaded: Bool = false
   @Published public var bookmarkFolders: [Bookmark] = []
   @Published public var relatedItems: [MediaItem] = []
+  /// Resolved cast/crew portrait URLs (by name) from TMDB.
+  @Published public var personImages: [String: URL] = [:]
+  /// Optimistic watched overrides so the UI flips instantly on toggle (keyed by episode id;
+  /// cleared once a fresh fetch makes the server authoritative again).
+  @Published public var watchedOverrides: [Int: Bool] = [:]
+  /// Optimistic watched override for a movie (whole item).
+  @Published public var movieWatchedOverride: Bool?
+
+  /// Effective watched state for an episode (override first, then server data).
+  public func isEpisodeWatched(_ episode: Episode) -> Bool {
+    watchedOverrides[episode.id] ?? (episode.watched > 0)
+  }
+
+  /// Effective watched state for a movie (override first, then server data).
+  public var isMovieWatched: Bool {
+    movieWatchedOverride ?? ((mediaItem.videos?.first?.watched ?? 0) > 0)
+  }
+
+  private let tmdbService: TMDBService = AppContext.shared.tmdbService
 
   /// Actor names parsed from the comma-separated `cast` field (trimmed, non-empty).
   public var castNames: [String] {
@@ -32,6 +51,75 @@ class MediaItemModel: ObservableObject {
       .split(separator: ",")
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
+  }
+
+  /// Director names parsed from the comma-separated `director` field.
+  public var directorNames: [String] {
+    mediaItem.director
+      .split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+
+  /// Resolve TMDB portraits for the visible cast & crew (best-effort, cached).
+  func loadCastPhotos() async {
+    let names = Array(Set(castNames.prefix(12)).union(directorNames))
+    await withTaskGroup(of: (String, URL?).self) { group in
+      for name in names where personImages[name] == nil {
+        group.addTask { [tmdbService] in (name, await tmdbService.personImageURL(for: name)) }
+      }
+      for await (name, url) in group {
+        if let url { personImages[name] = url }
+      }
+    }
+  }
+
+  /// The content type to use for facet filters opened from this item, so a
+  /// serial's genre opens serials and a movie's opens movies.
+  private var facetContentType: MediaType {
+    MediaType(rawValue: mediaItem.type) ?? .movie
+  }
+
+  private func facetFilter(genres: [Int] = [], countries: [Int] = [], year: String? = nil) -> MediaItemsFilter {
+    MediaItemsFilter(contentType: facetContentType,
+                     genres: genres,
+                     countries: countries,
+                     year: year,
+                     age: nil,
+                     sort: nil)
+  }
+
+  // MARK: - Facet filters (for deep-linking into the section)
+
+  func genreFilter(id: Int) -> MediaItemsFilter { facetFilter(genres: [id]) }
+  func countryFilter(id: Int) -> MediaItemsFilter { facetFilter(countries: [id]) }
+  func yearFilter(_ year: Int) -> MediaItemsFilter { facetFilter(year: "\(year)") }
+
+  // MARK: - Tappable metadata routes
+
+  /// Route to a catalog filtered by a single genre.
+  func genreRoute(id: Int, title: String) -> (any Hashable)? {
+    linkProvider.filteredCatalog(filter: facetFilter(genres: [id]), title: title)
+  }
+
+  /// Route to a catalog filtered by a single country.
+  func countryRoute(id: Int, title: String) -> (any Hashable)? {
+    linkProvider.filteredCatalog(filter: facetFilter(countries: [id]), title: title)
+  }
+
+  /// Route to a catalog filtered by a single year.
+  func yearRoute(_ year: Int) -> (any Hashable)? {
+    linkProvider.filteredCatalog(filter: facetFilter(year: "\(year)"), title: "\(year)")
+  }
+
+  /// Route to a person search for an actor (kino.pub `field=cast`).
+  func actorRoute(_ name: String) -> (any Hashable)? {
+    linkProvider.personSearch(query: name, field: "cast", title: name)
+  }
+
+  /// Route to a person search for a director (kino.pub `field=director`).
+  func directorRoute(_ name: String) -> (any Hashable)? {
+    linkProvider.personSearch(query: name, field: "director", title: name)
   }
 
   init(mediaItemId: Int,
@@ -55,6 +143,9 @@ class MediaItemModel: ObservableObject {
         let mediaId = mediaItem.id
         mediaItem.seasons = mediaItem.seasons?.map({ $0.mediaId = mediaId; return $0 })
         itemLoaded = true
+        // Fresh server data is now authoritative; drop optimistic watched overrides.
+        watchedOverrides = [:]
+        movieWatchedOverride = nil
         fetchRelated()
       } catch {
         errorHandler.setError(error)
@@ -76,6 +167,7 @@ class MediaItemModel: ObservableObject {
                                       genres: genres,
                                       countries: [],
                                       year: nil,
+                                      age: nil,
                                       sort: nil)
         let response = try await itemsService.filter(filter: filter, page: nil)
         relatedItems = response.items
@@ -93,22 +185,28 @@ class MediaItemModel: ObservableObject {
   }
 
   func toggleWatched() {
+    let newState = !isMovieWatched
+    movieWatchedOverride = newState
     Task {
       do {
         try await actionsService.toggleWatching(id: mediaItemId, video: nil, season: nil)
         fetchData()
       } catch {
+        movieWatchedOverride = !newState
         errorHandler.setError(error)
       }
     }
   }
 
-  func toggleEpisodeWatched(episodeNumber: Int, season: Int) {
+  func toggleEpisodeWatched(episode: Episode, season: Int) {
+    let newState = !isEpisodeWatched(episode)
+    watchedOverrides[episode.id] = newState
     Task {
       do {
-        try await actionsService.toggleWatching(id: mediaItemId, video: episodeNumber, season: season)
+        try await actionsService.toggleWatching(id: mediaItemId, video: episode.number, season: season)
         fetchData()
       } catch {
+        watchedOverrides[episode.id] = !newState
         errorHandler.setError(error)
       }
     }

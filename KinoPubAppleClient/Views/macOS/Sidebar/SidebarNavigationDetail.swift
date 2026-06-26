@@ -28,6 +28,8 @@ struct SidebarNavigationDetail: View {
         .id("library-\(type.rawValue)")
     case .sport:
       sport
+    case .collections:
+      collections
     case .watching:
       watching
     case .bookmarks:
@@ -53,18 +55,30 @@ struct SidebarNavigationDetail: View {
                               errorHandler: errorHandler))
   }
 
+  /// The pending deep-link filter if it targets this content type.
+  private func categoryFilter(for type: MediaType) -> MediaItemsFilter? {
+    navigationState.pendingCategoryFilter?.contentType == type ? navigationState.pendingCategoryFilter : nil
+  }
+
   func mainCatalog(contentType: MediaType, shortcut: MediaShortcut) -> some View {
     MainView(catalog: MediaCatalog(itemsService: appContext.contentService,
                                    authState: authState,
                                    errorHandler: errorHandler,
                                    contentType: contentType,
-                                   shortcut: shortcut))
+                                   shortcut: shortcut,
+                                   filter: categoryFilter(for: contentType)))
   }
 
   var sport: some View {
     SportView(model: SportModel(itemsService: appContext.contentService,
                                 authState: authState,
                                 errorHandler: errorHandler))
+  }
+
+  var collections: some View {
+    CollectionsView(model: CollectionsModel(collectionsService: appContext.collectionsService,
+                                            authState: authState,
+                                            errorHandler: errorHandler))
   }
 
   var watching: some View {

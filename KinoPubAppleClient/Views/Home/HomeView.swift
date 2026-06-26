@@ -16,6 +16,10 @@ struct HomeView: View {
   @Environment(\.appContext) var appContext
   @StateObject private var model: HomeModel
 
+  @State private var heroIndex: Int = 0
+  @State private var isHeroInteracting: Bool = false
+  private let heroTimer = Timer.publish(every: 6, on: .main, in: .common).autoconnect()
+
   init(model: @autoclosure @escaping () -> HomeModel) {
     _model = StateObject(wrappedValue: model())
   }
@@ -25,7 +29,9 @@ struct HomeView: View {
       ScrollView(.vertical) {
         LazyVStack(alignment: .leading, spacing: 28) {
           heroSection
-          if !model.continueWatching.isEmpty {
+          if model.continueWatchingLoading {
+            continueWatchingPlaceholderShelf
+          } else if !model.continueWatching.isEmpty {
             continueWatchingShelf
           }
           ForEach(model.shelves) { shelf in
@@ -35,7 +41,14 @@ struct HomeView: View {
         .padding(.bottom, 24)
       }
       .background(Color.KinoPub.background)
+      // Let the hero artwork bleed up under the (transparent) navigation bar.
+      .ignoresSafeArea(edges: .top)
       .navigationTitle("Home")
+      #if os(iOS)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbarBackground(.hidden, for: .navigationBar)
+      .toolbarColorScheme(.dark, for: .navigationBar)
+      #endif
       .task {
         await model.fetchData()
       }
@@ -61,6 +74,21 @@ struct HomeView: View {
           SeasonsView(model: SeasonsModel(seasons: seasons, linkProvider: MainRoutesLinkProvider()))
         case .season(let season):
           SeasonView(model: SeasonModel(season: season, linkProvider: MainRoutesLinkProvider()))
+        case .filteredCatalog(let filter, let title):
+          FilteredCatalogView(catalog: MediaCatalog(itemsService: appContext.contentService,
+                                                    authState: authState,
+                                                    errorHandler: errorHandler,
+                                                    filter: filter),
+                              title: title,
+                              linkProvider: MainRoutesLinkProvider())
+        case .personSearch(let query, let field, let title):
+          PersonSearchView(model: SearchModel(itemsService: appContext.contentService,
+                                              authState: authState,
+                                              errorHandler: errorHandler),
+                           query: query,
+                           field: field,
+                           title: title,
+                           linkProvider: MainRoutesLinkProvider())
         }
       }
       .handleError(state: $errorHandler.state)
@@ -75,11 +103,25 @@ struct HomeView: View {
       HeroBackdrop(imageURL: nil, height: heroHeight) { EmptyView() }
     } else {
 #if os(iOS)
-      TabView {
-        ForEach(model.featured) { heroPage($0) }
+      TabView(selection: $heroIndex) {
+        ForEach(Array(model.featured.enumerated()), id: \.element.id) { index, item in
+          heroPage(item).tag(index)
+        }
       }
       .tabViewStyle(.page(indexDisplayMode: .always))
       .frame(height: heroHeight)
+      // Don't auto-advance while the user is swiping the gallery (resume shortly after).
+      .simultaneousGesture(
+        DragGesture()
+          .onChanged { _ in isHeroInteracting = true }
+          .onEnded { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { isHeroInteracting = false }
+          }
+      )
+      .onReceive(heroTimer) { _ in
+        guard !isHeroInteracting, model.featured.count > 1 else { return }
+        withAnimation { heroIndex = (heroIndex + 1) % model.featured.count }
+      }
 #else
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 16) {
@@ -121,6 +163,14 @@ struct HomeView: View {
   }
 
   @ViewBuilder
+  private var continueWatchingPlaceholderShelf: some View {
+    MediaShelf(title: "Continue Watching".localized) {
+      ForEach(0..<6, id: \.self) { _ in
+        ContinueWatchingCard.placeholder()
+      }
+    }
+  }
+
   private var continueWatchingShelf: some View {
     MediaShelf(title: "Continue Watching".localized) {
       ForEach(model.continueWatching) { entry in
@@ -139,7 +189,10 @@ struct HomeView: View {
 
   @ViewBuilder
   private func shelfView(_ shelf: HomeModel.Shelf) -> some View {
-    MediaShelf(title: shelf.title) {
+    MediaShelf(title: shelf.title,
+               onHeaderTap: shelf.filter.map { filter in
+                 { navigationState.mainRoutes.append(.filteredCatalog(filter, shelf.title)) }
+               }) {
       ForEach(shelf.items) { item in
         NavigationLink(value: MainRoutes.details(item)) {
           PosterCard(imageURL: item.posters.medium,
