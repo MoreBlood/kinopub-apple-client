@@ -17,6 +17,10 @@ struct ProfileView: View {
   @Environment(\.appContext) var appContext
   @StateObject private var model: ProfileModel
   @AppStorage("selectedLanguage") private var selectedLanguage: String = (Locale.current.language.languageCode?.identifier ?? "en")
+  /// User-supplied TMDB API key (overrides the bundled one); read live by TMDBServiceImpl.
+  @AppStorage(TMDBServiceImpl.userDefaultsKey) private var tmdbAPIKey: String = ""
+  /// Caps streaming quality; read by PlayerManager when building the AVPlayerItem.
+  @AppStorage(StreamQuality.userDefaultsKey) private var streamQuality: StreamQuality = .auto
 
   @State private var showLogoutAlert: Bool = false
   @State private var cacheSize: String = ImageCache.shared.formattedDiskUsage()
@@ -44,6 +48,8 @@ struct ProfileView: View {
               
             languageSection
 
+            videoQualitySection
+
             Section(header: Text("Storage")) {
               LabeledContent("Image Cache", value: cacheSize)
               Button(role: .destructive) {
@@ -63,6 +69,8 @@ struct ProfileView: View {
                                                               errorHandler: errorHandler))
               }
             }
+
+            tmdbSection
 
             Section {
               Button(action: {
@@ -100,6 +108,39 @@ struct ProfileView: View {
       }
     }
   }
+  private var tmdbSection: some View {
+    Section(header: Text("TMDB"),
+            footer: Text("Used to show cast & crew photos. Get a free API key at themoviedb.org.".localized)) {
+      SecureField("TMDB API key".localized, text: $tmdbAPIKey)
+        .autocorrectionDisabled()
+#if os(iOS)
+        .textInputAutocapitalization(.never)
+#endif
+      if !tmdbAPIKey.isEmpty {
+        Button(role: .destructive) {
+          tmdbAPIKey = ""
+        } label: {
+          Text("Clear key".localized)
+        }
+#if os(macOS)
+        .buttonStyle(PlainButtonStyle())
+#endif
+      }
+    }
+  }
+
+  private var videoQualitySection: some View {
+    Section(header: Text("Video Quality"),
+            footer: Text("Caps streaming quality. Auto lets the player adapt to your connection.".localized)) {
+      Picker("Maximum Quality".localized, selection: $streamQuality) {
+        ForEach(StreamQuality.allCases) { quality in
+          Text(quality.title).tag(quality)
+        }
+      }
+      .pickerStyle(MenuPickerStyle())
+    }
+  }
+
     private var languageSection: some View {
         Section(header: Text("Language")) {
             Picker("Select Language", selection: $selectedLanguage) {

@@ -43,18 +43,43 @@ struct DownloadsView: View {
   var downloadsList: some View {
     List {
       activeDownloadsList
+      hlsActiveList
       downloadedFilesList
+      hlsCompletedList
     }
     .listStyle(.inset)
     .scrollContentBackground(.hidden)
     .background(Color.KinoPub.background)
+  }
+
+  /// In-progress HLS downloads (offline, with all tracks/subs). Not navigable until finished.
+  var hlsActiveList: some View {
+    ForEach(catalog.hlsActive) { download in
+      DownloadedItemView(mediaItem: download.meta, progress: download.progress) { _ in }
+    }
+    .onDelete(perform: { catalog.cancelHLSDownload(at: $0) })
+    .listRowBackground(Color.KinoPub.background)
+  }
+
+  /// Completed HLS downloads (.movpkg). Tapping opens the player; swipe deletes the bundle.
+  var hlsCompletedList: some View {
+    ForEach(catalog.hlsCompleted, id: \.relativePath) { asset in
+      NavigationLink(value: Route.player(asset.meta)) {
+        DownloadedItemView(mediaItem: asset.meta, progress: nil, fileURL: asset.localFileURL) { _ in }
+      }
+    }
+    .onDelete(perform: { catalog.deleteHLSCompleted(at: $0) })
+    .listRowBackground(Color.KinoPub.background)
   }
   
   var activeDownloadsList: some View {
     // In-progress downloads are NOT navigable (file isn't ready) — so the pause/resume button
     // is tappable instead of the whole row opening the player.
     ForEach(catalog.activeDownloads, id: \.url) { download in
-      DownloadedItemView(mediaItem: download.metadata, progress: download.progress) { _ in
+      DownloadedItemView(mediaItem: download.metadata,
+                         progress: download.progress,
+                         speed: download.speed,
+                         remaining: download.remainingTime) { _ in
         catalog.toggle(download: download)
       }
     }
@@ -67,9 +92,7 @@ struct DownloadsView: View {
   var downloadedFilesList: some View {
     ForEach(catalog.downloadedItems, id: \.originalURL) { fileInfo in
       NavigationLink(value: Route.player(fileInfo.metadata)) {
-        DownloadedItemView(mediaItem: fileInfo.metadata, progress: nil) { paused in
-          
-        }
+        DownloadedItemView(mediaItem: fileInfo.metadata, progress: nil, fileURL: fileInfo.localFileURL) { _ in }
       }
     }
     .onDelete(perform: { indexSet in
